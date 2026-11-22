@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { ensureProfile } from "@/lib/auth/org";
+import { FLAG_MODE, FLAG_SEEN, REMEMBER_SECONDS } from "@/lib/auth/flags";
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -17,9 +18,15 @@ export async function GET(request: Request) {
 
   const go = (path: string) => {
     const res = NextResponse.redirect(`${origin}${path}`);
-    res.cookies.set("hhes_remember", "1", {
-      path: "/", maxAge: 60 * 60 * 24 * 30, sameSite: "lax", secure: origin.startsWith("https"),
-    });
+    const opts = {
+      path: "/",
+      maxAge: REMEMBER_SECONDS,
+      sameSite: "lax" as const,
+      secure: origin.startsWith("https"),
+    };
+    res.cookies.set(FLAG_MODE, "remember", opts);
+    res.cookies.set(FLAG_SEEN, String(Math.floor(Date.now() / 1000)), opts);
+    res.cookies.delete("hhes_remember"); // legacy cookie from the old scheme
     return res;
   };
 
