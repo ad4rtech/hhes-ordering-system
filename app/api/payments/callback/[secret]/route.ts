@@ -9,8 +9,11 @@ export const dynamic = "force-dynamic";
 
 const ACK = { ResultCode: 0, ResultDesc: "Accepted" };
 
+const expectedSecret = () =>
+  (process.env.MPESA_CALLBACK_SECRET ?? "").trim().replace(/^["']|["']$/g, "");
+
 function secretOk(given: string | null | undefined) {
-  const expected = (process.env.MPESA_CALLBACK_SECRET ?? "").trim().replace(/^["']|["']$/g, "");
+  const expected = expectedSecret();
   if (!given || !expected) return false;
   const a = Buffer.from(given), b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
@@ -20,14 +23,25 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ secret: string }> }
 ) {
+  console.log("[callback] received");
+
   // Not behind login (Safaricom calls it), so it carries its own shared secret in the path
   const { secret } = await params;
-  if (!secretOk(secret))
+  if (!secretOk(secret)) {
+    console.error(
+      `[callback] REJECTED 403: secret mismatch (given length=${secret?.length ?? 0}, expected length=${expectedSecret().length})`
+    );
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const payload = await req.json().catch(() => null);
   const cb = parseCallback(payload);
-  if (!cb) return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
+  if (!cb) {
+    const keys = payload && typeof payload === "object" ? Object.keys(payload as object).join(",") : "not-json";
+    console.error(`[callback] REJECTED 400: parseCallback failed (top-level keys: ${keys})`);
+    return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
+  }
+  console.log(`[callback] parsed checkout=${cb.checkoutRequestId} resultCode=${cb.resultCode} receipt=${cb.receipt ? "yes" : "no"}`);
 
   const { data, error } = await createAdminClient().rpc("apply_mpesa_result", {
     p_checkout_id: cb.checkoutRequestId,
@@ -39,7 +53,7 @@ export async function POST(
     p_payload: payload,
   });
   if (error) {
-    console.error("[callback] apply failed:", error.message);
+    console.error("[callback] apply_mpesa_result FAILED:", error.message);
     return NextResponse.json({ error: "Processing error" }, { status: 500 });
   }
 
@@ -48,6 +62,10 @@ export async function POST(
     transaction_date?: string; amount_due?: number; result_desc?: string;
     result_code?: number;
   };
+  console.log(`[callback] applied outcome=${r.outcome} order=${r.order_id ?? "none"} checkout=${cb.checkoutRequestId}`);
+  if (r.outcome === "unknown") {
+    console.error(`[callback] UNKNOWN checkout id ${cb.checkoutRequestId}: no matching mpesa_transactions row, nothing was updated`);
+  }
 
   // 'duplicate' and 'unknown' send nothing (BR-11). Emails never block the acknowledgement.
   try {
